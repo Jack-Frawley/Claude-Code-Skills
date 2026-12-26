@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Install scanners
+        env:
+          SEMGREP: semgrep==1.190.0
+          GITLEAKS: 8.30.1
+          # from gitleaks_8.30.1_checksums.txt of the same release
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          python -m pip install "$SEMGREP"
+          file="gitleaks_${GITLEAKS}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS}/$file"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$file" | sha256sum --check --strict -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          semgrep --version
+          "$RUNNER_TEMP/bin/gitleaks" version
+
+      - name: Validate all rulesets (rule syntax)
+        run: |
+          set -e
+          for f in plugins/censor/rules/*.yml; do
+            echo "== validating $f =="
+            if ! semgrep --validate --config "$f" > out.txt 2>&1; then
+              cat out.txt
+              MSG=$(grep -iE 'error|invalid|pattern|rule|parse|expected' out.txt \
+                    | tr '\n' '~' | tr -s ' ' | cut -c1-1800)
+              echo "::error title=validate $(basename "$f")::${MSG:-see-log}"
+              exit 1
+            fi
+          done
+
+      - name: Test harness (semgrep rules on fixtures, gitleaks, probe selftest)
+        run: bash tests/run_tests.sh

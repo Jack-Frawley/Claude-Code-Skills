@@ -1,0 +1,4 @@
+# The gitleaks settings that scan_secrets.sh uses, so that a .gitleaks.toml in the audited
+# project cannot switch rules or folders off. It adds nothing to gitleaks' own rules.
+[extend]
+useDefault = true
