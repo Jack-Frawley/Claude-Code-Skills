@@ -120,7 +120,15 @@ if ($hasCommand) {
     }
 }
 if ($hasCommand) {
-    # Unquoted, a space or a ';' in a folder name would change the command.
+    # A folder name must reach the deploy tool as one argument and nothing else.
+    # Unquoted, a space or a ';' in it would change the command; inside a string
+    # that another shell reads (-Command, -c, /c, eval), quotes do not help.
+    if ($cfg.deploy.command -match "'" -or $cfg.deploy.command -match '(?i)(?<![^\s&|;(])(?:[-/](?:c|k|co|com|comm|comma|comman|command)|-[a-z]{1,3}c|iex|invoke-expression|eval)(?![^\s:"])') {
+        throw "config deploy.command must run a script or a program directly: no single quotes, and no text handed to another shell (-Command, -c, /c, eval), where a folder name could run as code. Put that in a script and name the script."
+    }
+    if (($cfg.deploy.command -replace '(?<!\S)"\{project\}[^"{}]*"(?!\S)', '').Contains('{project}')) {
+        throw "config deploy.command must hold {project} inside double quotes, at the start of an argument of its own, for example -Site `"{project}`", so that a folder name cannot change the command."
+    }
     $before = ''
     foreach ($part in @($cfg.deploy.command -split '\{project\}' | Select-Object -SkipLast 1)) {
         $before += $part
