@@ -121,8 +121,12 @@ if ($hasCommand) {
 }
 if ($hasCommand) {
     # A folder name must reach the deploy tool as one argument and nothing else.
-    # Which names may be used at all is the probe's rule, so no list of shells
-    # to refuse is kept here.
+    # Which names may be used at all is the probe's rule, and the one relied on.
+    # This is a second layer: in text for another shell even a plain name with a
+    # space ('tool -x') is a command. It names the usual forms, not every one.
+    if ($cfg.deploy.command -match '(?i)(?<![^\s&|;("])(?:[-/](?:c|k|co|com|comm|comma|comman|command|commandwithargs|cwa)|-[a-z]*c|iex|invoke-expression|eval)(?![^\s:"])') {
+        throw "config deploy.command must run a script or a program directly, not hand text to another shell (-Command, -c, /c, eval), where a folder name could run as code. Put that in a script and name the script."
+    }
     if (($cfg.deploy.command -replace '(?<!\S)"\{project\}[^"{}]*"(?!\S)', '').Contains('{project}')) {
         throw "config deploy.command must hold {project} inside double quotes, at the start of an argument of its own, for example -Site `"{project}`", so that a folder name cannot change the command."
     }
