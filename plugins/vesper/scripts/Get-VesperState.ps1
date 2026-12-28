@@ -309,7 +309,12 @@ function Get-WebProjectBlock {
     foreach ($n in $projectNames) {
         if (Test-Path -LiteralPath (Join-Path $Root "$n$suffix")) { $siteNames.Add($n) }
     }
-    foreach ($file in @(git -C $Root -c core.quotepath=false ls-files 2>$null)) {
+    # git writes names in UTF-8; the console may be set to read something else.
+    $wasEncoding = [Console]::OutputEncoding
+    try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
+    $tracked = @(git -C $Root ls-files -z 2>$null) -join "`n"
+    try { [Console]::OutputEncoding = $wasEncoding } catch { }
+    foreach ($file in $tracked -split "`0") {
         if (-not $file.EndsWith($suffix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
         $n = $file.Substring(0, $file.Length - $suffix.Length)
         if ($projectNames -notcontains ($n -split '/')[0] -or $n -match '(^|/)\.') { continue }
@@ -337,6 +342,16 @@ function Get-WebProjectBlock {
         # the whole command, used as written; otherwise the shared
         # deploy.command, or the script itself, with the baseline pinned.
         $ownCommand  = if ($null -ne $deployCommands) { $deployCommands[$projectName] } else { $null }
+        #
+        # A folder name is data from the repo, and the command is pasted into a
+        # shell. Inside double quotes a $, a backtick or a quote (PowerShell takes
+        # the curly ones too) would run or end the string, so such a project is
+        # still reported, with no command.
+        $noCommand = $null
+        if (-not $ownCommand -and $projectName -match '[$`"\u201C-\u201E\p{Cc}]') {
+            $noCommand = 'NO COMMAND: the project path holds a character a shell would act on. Deploy it by hand, or give its whole command in deploy.commands'
+            Add-ProbeError -Probe 'webProjects' -Message "no deploy command is printed for '$projectName': its path holds a character a shell would act on (a dollar sign, a backtick, a double quote or a control character). Rename the folder, or give the project its whole command in deploy.commands."
+        }
         $baseCommand = if ($deployCommand) { $deployCommand.Replace('{project}', $projectName) } else { "pwsh `"$relScript`"" }
 
         # Fail CLOSED on an unresolvable baseline. A silently-empty diff would
@@ -350,7 +365,7 @@ function Get-WebProjectBlock {
                 pendingFiles  = @()
                 orphanFiles   = @()
                 deployPending = $true
-                command       = $(if ($ownCommand) { $ownCommand } else { $baseCommand })
+                command       = $(if ($ownCommand) { $ownCommand } elseif ($noCommand) { $noCommand } else { $baseCommand })
                 note          = 'baseline unresolvable - gate failed closed; confirm the correct -Ref before deploying (the command above falls back to the script default HEAD~1)'
             })
             continue
@@ -443,7 +458,7 @@ function Get-WebProjectBlock {
             pendingFiles  = $changed
             orphanFiles   = $orphanFiles
             deployPending = ($changed.Count -gt 0)
-            command       = $(if ($ownCommand) { $ownCommand } else { "$baseCommand -Ref $Baseline" })
+            command       = $(if ($ownCommand) { $ownCommand } elseif ($noCommand) { $noCommand } else { "$baseCommand -Ref $Baseline" })
         })
     }
 
@@ -794,5 +809,5 @@ $state = [ordered]@{
     errors        = $errors
 }
 
-$state | ConvertTo-Json -Depth 6
+$state | ConvertTo-Json -EscapeHandling EscapeNonAscii -Depth 6
 exit 0

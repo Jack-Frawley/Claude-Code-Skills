@@ -119,6 +119,16 @@ if ($hasCommand) {
         throw "config deploy.command must contain {project}, which becomes the project's path - without it every project would get the same command."
     }
 }
+if ($hasCommand) {
+    # Unquoted, a space or a ';' in a folder name would change the command.
+    $before = ''
+    foreach ($part in @($cfg.deploy.command -split '\{project\}' | Select-Object -SkipLast 1)) {
+        $before += $part
+        if (($before.Split('"').Count - 1) % 2 -eq 0) {
+            throw "config deploy.command must hold {project} inside double quotes, for example -Site `"{project}`", so that a folder name cannot change the command."
+        }
+    }
+}
 $hasCommands = $cfg.deploy.ContainsKey('commands') -and $null -ne $cfg.deploy.commands
 if ($hasCommands) {
     if ($cfg.deploy.commands -isnot [hashtable]) {
