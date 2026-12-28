@@ -344,13 +344,14 @@ function Get-WebProjectBlock {
         $ownCommand  = if ($null -ne $deployCommands) { $deployCommands[$projectName] } else { $null }
         #
         # A folder name is data from the repo, and the command is pasted into a
-        # shell. Inside double quotes a $, a backtick or a quote (PowerShell takes
-        # the curly ones too) would run or end the string, so such a project is
-        # still reported, with no command.
+        # shell, which may hand it to another. So only names of letters, digits,
+        # spaces and . _ - / [ ] go into one, and none that starts like an option.
+        # Any other project is still reported, with no command. A list of what is
+        # allowed, not of what is dangerous: that list is never complete.
         $noCommand = $null
-        if (-not $ownCommand -and $projectName -match '[$`"\u201C-\u201E\p{Cc}]') {
-            $noCommand = 'NO COMMAND: the project path holds a character a shell would act on. Deploy it by hand, or give its whole command in deploy.commands'
-            Add-ProbeError -Probe 'webProjects' -Message "no deploy command is printed for '$projectName': its path holds a character a shell would act on (a dollar sign, a backtick, a double quote or a control character). Rename the folder, or give the project its whole command in deploy.commands."
+        if (-not $ownCommand -and $projectName -cnotmatch '\A[\p{L}\p{M}\p{Nd}._\[\]][\p{L}\p{M}\p{Nd} ._/\[\]-]*\z') {
+            $noCommand = 'NO COMMAND: the project path holds a character a shell might act on. Deploy it by hand, or give its whole command in deploy.commands'
+            Add-ProbeError -Probe 'webProjects' -Message "no deploy command is printed for '$projectName': only letters, digits, spaces and . _ - / [ ] are put into a command, and no leading dash. Rename the folder, or give the project its whole command in deploy.commands."
         }
         $baseCommand = if ($deployCommand) { $deployCommand.Replace('{project}', $projectName) } else { "pwsh `"$relScript`"" }
 
