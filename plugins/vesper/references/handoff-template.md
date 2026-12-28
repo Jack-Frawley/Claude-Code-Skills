@@ -19,7 +19,7 @@ baseline: <sha> . mode: standard | extended
 
 ## Blocking on return
 DEPLOY PENDING - <Project Name>, <n> commits since baseline
-  -> pwsh "<Project Name>/<deploy.script>" -Ref <baseline sha>
+  -> <webProjects[].command, verbatim from the probe>
 ORPHANED SERVER PATHS - <Project Name>: <path>, <path>
   -> deleted/renamed in the repo; the deploy script cannot remove them. Needs
      manual cleanup on the server.

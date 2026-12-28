@@ -300,25 +300,44 @@ function Get-WebProjectBlock {
         return $results
     }
 
-    $deployScripts = $projectDirs |
-        ForEach-Object { Join-Path $_.FullName $deployScript } |
-        Where-Object { Test-Path -LiteralPath $_ }
+    # A project directory may hold several sites (a group folder, or one mounted
+    # inside another), so tracked files at any depth count as well as the one
+    # directly under it. Names are relative to $Root, '/'-separated.
+    $suffix = '/' + ($deployScript -replace '\\', '/').TrimStart('/')
+    $projectNames = @($projectDirs | ForEach-Object { $_.Name })
+    $siteNames = [System.Collections.Generic.List[string]]::new()
+    foreach ($n in $projectNames) {
+        if (Test-Path -LiteralPath (Join-Path $Root "$n$suffix")) { $siteNames.Add($n) }
+    }
+    foreach ($file in @(git -C $Root -c core.quotepath=false ls-files 2>$null)) {
+        if (-not $file.EndsWith($suffix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        $n = $file.Substring(0, $file.Length - $suffix.Length)
+        if ($projectNames -notcontains ($n -split '/')[0] -or $n -match '(^|/)\.') { continue }
+        if ($siteNames -notcontains $n -and (Test-Path -LiteralPath (Join-Path $Root $file))) { $siteNames.Add($n) }
+    }
+    $deployScripts = @($siteNames)
+
+    $deployCommand  = Get-ConfigValue -Section 'deploy' -Key 'command' -Default $null
+    $deployCommands = Get-ConfigValue -Section 'deploy' -Key 'commands' -Default $null
+    if ($null -ne $deployCommands) {
+        foreach ($k in @($deployCommands.Keys | Where-Object { $siteNames -notcontains $_ })) {
+            Add-ProbeError -Probe 'webProjects' -Message "deploy.commands names '$k', but no project of that name has '$deployScript'. That entry does nothing: correct the name or remove it."
+        }
+    }
 
     if ($configRequested -and (-not $deployScripts -or @($deployScripts).Count -eq 0)) {
         Add-ProbeError -Probe 'webProjects' -Message "no deploy script found at '$deployScript' under any project directory. The deploy gate is INERT, not passing: it cannot report a pending deploy for any project. Declare the correct deploy.script in .vesper/config.json, or accept that pushes are ungated in this repo."
     }
 
-    foreach ($script in $deployScripts) {
-        # $deployScript's own segment count tells us how many path levels to
-        # walk up from the resolved script to reach the project directory - one
-        # Split-Path -Parent per segment (a 2-segment 'scripts/x.ps1' needs 2
-        # calls, not 3: the off-by-one of looping while $i -le $depth walks one
-        # level too far and reports the repo root's name instead of the project's).
-        $depth = ($deployScript -split '[\\/]').Count
-        $projectDir = $script
-        for ($i = 0; $i -lt $depth; $i++) { $projectDir = Split-Path $projectDir -Parent }
-        $projectName = Split-Path $projectDir -Leaf
-        $relScript   = "$projectName/$deployScript"
+    foreach ($projectName in $deployScripts) {
+        $relScript = "$projectName/$deployScript"
+        $script    = Join-Path $Root $relScript
+
+        # The command to hand over. A project's own entry in deploy.commands is
+        # the whole command, used as written; otherwise the shared
+        # deploy.command, or the script itself, with the baseline pinned.
+        $ownCommand  = if ($null -ne $deployCommands) { $deployCommands[$projectName] } else { $null }
+        $baseCommand = if ($deployCommand) { $deployCommand.Replace('{project}', $projectName) } else { "pwsh `"$relScript`"" }
 
         # Fail CLOSED on an unresolvable baseline. A silently-empty diff would
         # make the deploy gate vanish; a false "nothing to deploy" is the one
@@ -331,7 +350,7 @@ function Get-WebProjectBlock {
                 pendingFiles  = @()
                 orphanFiles   = @()
                 deployPending = $true
-                command       = "pwsh `"$relScript`""
+                command       = $(if ($ownCommand) { $ownCommand } else { $baseCommand })
                 note          = 'baseline unresolvable - gate failed closed; confirm the correct -Ref before deploying (the command above falls back to the script default HEAD~1)'
             })
             continue
@@ -370,8 +389,10 @@ function Get-WebProjectBlock {
         else {
             try {
                 $text = Get-Content -LiteralPath $script -Raw -ErrorAction Stop
-                if ($text -match "(?m)^\s*\`$excludeRx\s*=\s*'([^']+)'") {
-                    $excludeRx     = $Matches[1]
+                # `$excludeRx = '...'` in a script, or `ExcludeRx = '...'` in a
+                # settings file. A doubled quote is one quote.
+                if ($text -match "(?m)^\s*\`$?excludeRx\s*=\s*'((?:[^']|'')+)'") {
+                    $excludeRx     = $Matches[1].Replace("''", "'")
                     $excludeSource = 'parsed'
                 }
             } catch {
@@ -382,18 +403,22 @@ function Get-WebProjectBlock {
             }
         }
 
-        $prefix  = "$projectName/"
+        # A site inside this one answers for its own files, whatever this one's
+        # pattern says about them.
+        $paths = @("$projectName/") + @($deployScripts |
+            Where-Object { $_.StartsWith("$projectName/", [System.StringComparison]::OrdinalIgnoreCase) } |
+            ForEach-Object { ":(exclude,literal)$_/" })
         $changed = @(
-            git -C $Root diff --name-only --diff-filter=ACMR $Baseline HEAD -- $prefix 2>$null |
+            git -C $Root diff --name-only --diff-filter=ACMR $Baseline HEAD -- @paths 2>$null |
                 Where-Object { $_ }
         )
 
         # Deletes and renames leave the OLD path live on the server. That is a
         # separate signal needing manual cleanup - deliberately NOT folded into
-        # deployPending, because deploy_changed.ps1 cannot clear it.
+        # deployPending, because a deploy run cannot be relied on to clear it.
         $orphans = [System.Collections.Generic.List[string]]::new()
         $status  = @(
-            git -C $Root diff --name-status --diff-filter=DR $Baseline HEAD -- $prefix 2>$null |
+            git -C $Root diff --name-status --diff-filter=DR $Baseline HEAD -- @paths 2>$null |
                 Where-Object { $_ }
         )
         foreach ($line in $status) {
@@ -418,7 +443,7 @@ function Get-WebProjectBlock {
             pendingFiles  = $changed
             orphanFiles   = $orphanFiles
             deployPending = ($changed.Count -gt 0)
-            command       = "pwsh `"$relScript`" -Ref $Baseline"
+            command       = $(if ($ownCommand) { $ownCommand } else { "$baseCommand -Ref $Baseline" })
         })
     }
 

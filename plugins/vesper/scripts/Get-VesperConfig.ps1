@@ -106,6 +106,37 @@ if ($null -ne $cfg.deploy.script) {
     }
 }
 
+# deploy.command is the command for every project, with {project} where the
+# project's path goes; the probe adds '-Ref <baseline>'. deploy.commands holds
+# the whole command of a project that deploys another way. A settings file in
+# deploy.script finds the projects but cannot be run, so it needs a command.
+$hasCommand = $cfg.deploy.ContainsKey('command') -and $null -ne $cfg.deploy.command
+if ($hasCommand) {
+    if ($cfg.deploy.command -isnot [string] -or [string]::IsNullOrWhiteSpace($cfg.deploy.command)) {
+        throw "config deploy.command must be a non-empty command string, or null to run deploy.script itself."
+    }
+    if (-not $cfg.deploy.command.Contains('{project}')) {
+        throw "config deploy.command must contain {project}, which becomes the project's path - without it every project would get the same command."
+    }
+}
+$hasCommands = $cfg.deploy.ContainsKey('commands') -and $null -ne $cfg.deploy.commands
+if ($hasCommands) {
+    if ($cfg.deploy.commands -isnot [hashtable]) {
+        throw "config deploy.commands must be a JSON object of project path to command, or null."
+    }
+    foreach ($k in $cfg.deploy.commands.Keys) {
+        if ($cfg.deploy.commands[$k] -isnot [string] -or [string]::IsNullOrWhiteSpace($cfg.deploy.commands[$k])) {
+            throw "config deploy.commands has no command for '$k'. Give the whole command, or remove the entry."
+        }
+    }
+}
+if ($null -eq $cfg.deploy.script -and ($hasCommand -or $hasCommands)) {
+    throw "config carries a deploy command while deploy.script is null, which means this repo has no deploy step. Set deploy.script to the file that marks a deployable project, or remove the command."
+}
+if (-not $hasCommand -and $cfg.deploy.script -match '\.(psd1|json|ya?ml|toml|ini)$') {
+    throw "config deploy.script is '$($cfg.deploy.script)', a settings file, which cannot be run. Set deploy.command to the command that deploys a project, with {project} where its path goes."
+}
+
 # deploy.excludeRx selects which changed files the deploy gate ignores. The
 # literal 'parse' means "read the pattern out of each deploy script at
 # runtime"; any other string is used AS the pattern; null means no exclusions

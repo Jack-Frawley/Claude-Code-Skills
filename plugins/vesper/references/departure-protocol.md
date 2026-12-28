@@ -379,8 +379,9 @@ resume leg forces it closed. Requirements:
 
 - Take `webProjects[].command` verbatim from the probe, in both cases below.
   Never hand-write, edit, or "complete" it.
-  - When `baselineValid` is true the emitted command carries `-Ref <baseline>`,
-    pinning the deploy to the baseline. Copying it verbatim is what preserves
+  - When `baselineValid` is true the emitted command carries `-Ref <baseline>`
+    (except a project's own command from `deploy.commands`, which is used as
+    written), pinning the deploy to the baseline. Copying it verbatim is what preserves
     that pin: the deploy script otherwise defaults to `HEAD~1`, which silently
     under-deploys after a multi-commit evening.
   - When `baselineValid` is false the gate has failed closed and the emitted
